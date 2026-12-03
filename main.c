@@ -175,10 +175,12 @@ bool fd_copy(int write_fd, int read_fd, int size){
 		int to_read = sizeof(dump_buf) > rem ? rem : sizeof(dump_buf);
 		int read_status = sceIoRead(read_fd, dump_buf, to_read);
 		if (read_status != to_read){
+			LOG("%s: read inconsistent, expected 0x%x, got 0x%x\n", __func__, to_read, read_status);
 			return false;
 		}
 		int write_status = sceIoWrite(write_fd, dump_buf, read_status);
 		if (write_status != read_status){
+			LOG("%s: write inconsistent, expected 0x%x, got 0x%x\n", __func__, read_status, write_status);
 			return false;
 		}
 		bytes_written += read_status;
@@ -205,7 +207,13 @@ bool copy_file(const char *to, const char *from){
 		sceIoClose(read_fd);
 		return false;
 	}
-	sceIoLseek(read_fd, 0, PSP_SEEK_SET);
+	int seek_status = sceIoLseek(read_fd, 0, PSP_SEEK_SET);
+	if (seek_status < 0){
+		LOG("%s: failed seeking after gauging file size, 0x%x\n", __func__, seek_status);
+		sceIoClose(write_fd);
+		sceIoClose(read_fd);
+		return false;
+	}
 	int ret = fd_copy(write_fd, read_fd, size);
 	sceIoClose(write_fd);
 	sceIoClose(read_fd);
@@ -251,7 +259,11 @@ int sceIoGetstat_hooked(const char *file, SceIoStat *stat){
 				LOG("%s: failed opening ctf while faking size\n", __func__);
 				return ret;
 			}
-			sceIoLseek(ctf_fd, 0x1c, PSP_SEEK_SET);
+			int seek_status = sceIoLseek(ctf_fd, 0x1c, PSP_SEEK_SET);
+			if (seek_status < 0){
+				LOG("%s: failed seeking to fake ctf size while faking size, 0x%x\n", __func__, seek_status);
+				return ret;
+			}
 			int read_status = sceIoRead(ctf_fd, &size_from_file, sizeof(size_from_file));
 			if (read_status != sizeof(size_from_file)){
 				LOG("%s: failed reading from ctf while faking size\n", __func__);
@@ -696,7 +708,12 @@ bool extract_ctf(){
 	}
 
 	int entries_bytes = header.header_size * sizeof(struct replace_entry);
-	sceIoLseek(ctf_fd, entries_bytes * -1, PSP_SEEK_END);
+	int seek_status = sceIoLseek(ctf_fd, entries_bytes * -1, PSP_SEEK_END);
+	if (seek_status < 0){
+		LOG("%s: failed seeking to ctf header, 0x%x\n", __func__, seek_status);
+		sceIoClose(ctf_fd);
+		return false;
+	}
 
 	bytes_read = sceIoRead(ctf_fd, entries, entries_bytes);
 	if (bytes_read != entries_bytes){
@@ -725,7 +742,12 @@ bool extract_ctf(){
 			return false;
 		}
 
-		sceIoLseek(ctf_fd, entries[i].start, PSP_SEEK_SET);
+		int seek_status = sceIoLseek(ctf_fd, entries[i].start, PSP_SEEK_SET);
+		if (seek_status < 0){
+			LOG("%s: failed seeking to data of entry %s, 0x%x\n", __func__, entries[i].name, seek_status);
+			sceIoClose(ctf_fd);
+			return false;
+		}
 
 		bool is_patch = false;
 		for (int j = 0;j < ARRAY_SIZE(patch_list);j++){
@@ -741,7 +763,11 @@ bool extract_ctf(){
 						sceIoClose(out_file_fd);
 						return false;
 					}
-					sceIoLseek(ctf_fd, sizeof(patch_header) * -1, PSP_SEEK_CUR);
+					int seek_status = sceIoLseek(ctf_fd, (int)sizeof(patch_header) * -1, PSP_SEEK_CUR);
+					if (seek_status < 0){
+						LOG("%s: failed rewinding read header after reading patch header, 0x%x\n", __func__, seek_status);
+						return false;
+					}
 					if (!fd_copy(out_file_fd, ctf_fd, sizeof(patch_header) + patch_header.size)){
 						LOG("%s: failed copying patch %s\n", __func__, entries[i].name);
 						sceIoClose(ctf_fd);
